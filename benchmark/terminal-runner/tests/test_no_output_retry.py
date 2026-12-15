@@ -118,6 +118,53 @@ def test_real_no_output_failure_reaches_the_existing_retry_policy(runner: Any) -
     assert commands[2][commands[2].index("--session-id") + 1] == "fixture-session"
 
 
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("reply_stream", ["stdout", "stderr"])
+def test_json_warning_does_not_hide_reply(
+    runner: Any, reply_stream: str, retry: bool
+) -> None:
+    warning = json.dumps({"level": "warn", "message": "using cached settings"})
+
+    def with_warning(text: str) -> tuple[int, str, str]:
+        reply = _reply(text)[1]
+        return (0, reply, warning) if reply_stream == "stdout" else (0, warning, reply)
+
+    replies = [(-9, "", "no stdout for 1s (likely API hang)")] if retry else []
+    replies.extend([with_warning("```bash\nprintf done\n```"), with_warning("TASK_COMPLETE")])
+    result, calls = _run_loop(runner, replies)
+
+    assert result["returncode"] == 0
+    assert [item["command"] for item in result["harbor_executions"]] == ["printf done"]
+    assert len(calls) == 2 + int(retry)
+    assert calls[-1][calls[-1].index("--session-id") + 1] == "fixture-session"
+    assert result["stderr" if reply_stream == "stdout" else "stdout"] == warning
+
+
+def test_json_warning_preserves_failed_session_attribution(runner: Any) -> None:
+    meta = {"agentMeta": {"sessionId": "fixture-session"}}
+    result, _ = _run_loop(
+        runner,
+        [(2, json.dumps({"meta": meta}), '{"level":"warn"}')],
+        session_files={"fixture-session.jsonl": 6, "different.jsonl": 91},
+    )
+    assert result["returncode"] == 2
+    assert result["session_tokens"]["total_tokens"] == 6
+    assert result["harbor_executions"] == []
+
+
+def test_reply_selection_preserves_tool_calls_and_stderr_ties(runner: Any) -> None:
+    parse = runner.OpenClawExternalAgent._parse_agent_reply
+    call = {"name": "exec", "arguments": {"command": "printf done"}}
+    tools = {"meta": {"toolCalls": [call]}}
+    warning = '{"level":"warn"}'
+    visible = _reply("TASK_COMPLETE")[1]
+
+    assert parse(json.dumps(tools), warning) == tools
+    assert parse(visible, json.dumps(tools)) == tools
+    assert parse('{"other":true}', warning) == {"level": "warn"}
+    assert parse("", "plain warning") is None
+
+
 def test_initial_success_preserves_the_session(runner: Any) -> None:
     result, commands = _run_loop(
         runner,

@@ -500,7 +500,7 @@ class OpenClawExternalAgent(BaseAgent):
                 None, partial(self._sync_run_openclaw, cmd, self._extra_env)
             )
 
-            parsed = self._try_parse_json(stderr_text) or self._try_parse_json(stdout_text)
+            parsed = self._parse_agent_reply(stdout_text, stderr_text)
             parsed_label = "dict" if isinstance(parsed, dict) else type(parsed).__name__
             self.logger.info(
                 "%s: iteration %d | returncode=%d | parsed=%s",
@@ -533,7 +533,7 @@ class OpenClawExternalAgent(BaseAgent):
                     returncode, stdout_text, stderr_text = await loop.run_in_executor(
                         None, partial(self._sync_run_openclaw, cmd, self._extra_env)
                     )
-                    parsed = self._try_parse_json(stderr_text) or self._try_parse_json(stdout_text)
+                    parsed = self._parse_agent_reply(stdout_text, stderr_text)
 
             # Even an unsuccessful response can identify the trial transcript.
             if not oc_session_id and isinstance(parsed, dict):
@@ -1388,6 +1388,26 @@ class OpenClawExternalAgent(BaseAgent):
             r"```(?:bash|sh|shell)\s*\n(.*?)\n```", text, re.DOTALL,
         )
         return [b.strip() for b in blocks if b.strip()]
+
+    @classmethod
+    def _parse_agent_reply(cls, stdout: str, stderr: str) -> dict[str, Any] | None:
+        """Prefer an actionable reply over diagnostics, preserving stderr ties."""
+        fallback = None
+        session = None
+        for stream in (stderr, stdout):
+            data = cls._try_parse_json(stream)
+            if not data:
+                continue
+            if cls._extract_final_text(data) or cls._extract_toolcall_commands(data):
+                return data
+            # Failed turns may identify their transcript without any payload.
+            meta = _dict_or_empty(data.get("meta"))
+            session_id = _dict_or_empty(meta.get("agentMeta")).get("sessionId")
+            if isinstance(session_id, str) and session_id and session is None:
+                session = data
+            if fallback is None:
+                fallback = data
+        return session or fallback
 
     @staticmethod
     def _try_parse_json(text: str) -> dict[str, Any] | None:
